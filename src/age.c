@@ -24,6 +24,7 @@
 #include <openssl/crypto.h>
 
 #include "age.h"
+#include "platform.h"
 
 #define AGE_CHUNK     65536
 #define AGE_TAG       16
@@ -435,13 +436,17 @@ age_status age_encrypt_file(const char *in_path, const char *out_path,
     }
     OPENSSL_cleanse(file_key, FILE_KEY_LEN);
 
+    /* Vet the input before the output is created: opening it truncates. */
     FILE *in = strcmp(in_path, "-") == 0 ? stdin : fopen(in_path, "rb");
-    FILE *out = strcmp(out_path, "-") == 0 ? stdout : fopen(out_path, "wb");
-    if (!in || !out) {
+    struct stat st;
+    int in_ok = in && qsafe_fstat_stream(in, &st) == 0 && !S_ISDIR(st.st_mode);
+    int clobber = in_ok && in != stdin && strcmp(out_path, "-") != 0 && qsafe_same_file(in_path, out_path);
+    if (clobber) fprintf(stderr, "Error: input and output are the same file ('%s')\n", out_path);
+    FILE *out = !in_ok || clobber ? NULL : strcmp(out_path, "-") == 0 ? stdout : fopen(out_path, "wb");
+    if (!out) {
         if (in && in != stdin) fclose(in);
-        if (out && out != stdout) fclose(out);
         OPENSSL_cleanse(pkey, 32);
-        return AGE_ERR_IO;
+        return clobber ? AGE_ERR_INPUT : AGE_ERR_IO;
     }
     rc = AGE_ERR_IO;
     if (fwrite(header, 1, hl, out) == hl &&
@@ -478,6 +483,7 @@ age_status age_encrypt_file(const char *in_path, const char *out_path,
     } else if (rc == AGE_OK) {
         rc = AGE_ERR_IO;
     }
+    if (ferror(in)) rc = AGE_ERR_IO;   /* a read error is not end-of-file */
     free(cur); free(nxt); free(ct);
     OPENSSL_cleanse(pkey, 32);
     if (in != stdin) fclose(in);

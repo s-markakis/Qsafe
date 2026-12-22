@@ -87,6 +87,66 @@ static inline FILE *qsafe_fopen_private(const char *path, const char *mode) {
 #endif
 }
 
+/* Opens `path` for writing decrypted plaintext. A new file is owner-only until the
+ * caller settles its final mode; an existing one keeps its mode (it may be a device
+ * or FIFO, which must not be chmod'ed). */
+static inline FILE *qsafe_fopen_output(const char *path) {
+#ifdef _WIN32
+    return fopen(path, "wb");
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) close(fd);
+    return f;
+#endif
+}
+
+/* Gives a file created by qsafe_fopen_output() the ordinary umask-default mode. */
+static inline void qsafe_chmod_default(const char *path) {
+#ifdef _WIN32
+    (void)path;
+#else
+    mode_t mask = umask(0);
+    umask(mask);
+    chmod(path, (mode_t)(0666 & ~mask));
+#endif
+}
+
+/* Creates a fresh owner-only file from a template ending in "XXXXXX" (rewritten in
+ * place with the chosen name) and opens it for writing. */
+static inline FILE *qsafe_fopen_temp(char *tmpl) {
+#ifdef _WIN32
+    return _mktemp(tmpl) ? fopen(tmpl, "wb") : NULL;
+#else
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); remove(tmpl); }
+    return f;
+#endif
+}
+
+/* Flushes a stream through to stable storage. Returns 0 on success. */
+static inline int qsafe_sync_stream(FILE *f) {
+    if (fflush(f) != 0) return -1;
+#ifdef _WIN32
+    return _commit(_fileno(f));
+#else
+    return fsync(fileno(f));
+#endif
+}
+
+/* Atomically replaces `to` with `from` (same directory). Returns 0 on success; on
+ * failure `to` is untouched. */
+static inline int qsafe_replace_file(const char *from, const char *to) {
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+#else
+    return rename(from, to);
+#endif
+}
+
 /* Best-effort restore of a decrypted file's permission bits and mtime. On
  * Windows only the mtime is applied (no POSIX mode bits). The stored mode was
  * chosen by whoever encrypted the file, so — like tar for non-root users — it

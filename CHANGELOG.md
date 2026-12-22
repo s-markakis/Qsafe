@@ -6,7 +6,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Security-review fixes. No on-disk format changes.
+Security-review fixes. No on-disk format changes. **The PQXDH opening message is
+not compatible with 8.0.0**: both peers must upgrade together (see below).
 
 ### Security
 - **`--signer` could be bypassed by an unsigned file.** `decrypt`/`verify
@@ -50,7 +51,41 @@ Security-review fixes. No on-disk format changes.
   overwritten — permanently locking out the existing key. It now refuses unless
   `--force` is given.
 
+- **TreeKEM: a removed member could keep reading the group.** `treekem_process`
+  installed public keys for any node a commit named, so a member could plant its
+  own key on another member's leaf and survive its removal. A commit must now
+  cover exactly its sender's direct path, come from an occupied leaf, and carry
+  public keys matching the path secrets it seals. A rejected commit also no
+  longer alters state (it used to desynchronise the member permanently). Commits
+  still have to be authenticated by the caller; `treekem.h` now says so.
+- **PQXDH: the responder's identity was not authenticated.** A peer who re-signed
+  someone else's prekeys could make that person accept an opening addressed to
+  the peer. The opening MAC now covers both identities (label
+  `Veil-OpenMAC-v2`). **Wire-incompatible:** an 8.0.0 peer and a newer one reject
+  each other's openings; established sessions are unaffected.
+- **`decrypt --signer` to a pipe released content before checking the signer.**
+  It is now buffered and released only once the signer is verified, including
+  through `/dev/stdout`, FIFOs and `>(cmd)`. This holds the payload in memory.
+- **Heap overflow in `join-key`.** A share declaring a different length from the
+  first was wiped using the first share's length.
+- **`rekey` could destroy the only copy of a key.** Secret keys are now written to
+  a temporary file, synced, and renamed into place.
+- **`--keyfile` was silently ignored** by `vault init|write|read` (v1) and by every
+  non-vault command. It is now refused where it has no effect. A v1 slot written
+  with `--keyfile` was never protected by it; read it without the flag.
+- **`-r NAME` prefers the keyring** over a file of that name in the current
+  directory, where a planted file could redirect the encryption. Use `./NAME`
+  for the file.
+- Decrypted files are `0600` while being written, and new `vault read`/`vault
+  extract` outputs stay `0600`.
+- An empty `--passphrase` is refused when creating a key or volume. Existing keys
+  wrapped under one still open, so they can be `rekey`ed.
+- A signed tree head claiming more than 2^63 leaves hung the Merkle verifier.
+
 ### Fixed
+- `age-encrypt` with the same input and output destroyed the file, a directory
+  input encrypted as empty, and a missing input truncated the output; all three
+  are now refused before the output is opened.
 - Encrypting a FIFO, `<(cmd)` or `/dev/stdin` silently produced an **empty**
   ciphertext (their `st_size` of 0 was trusted as the content length). Only
   regular files are treated as fixed-length; other inputs are streamed.

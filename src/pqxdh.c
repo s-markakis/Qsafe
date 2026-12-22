@@ -54,9 +54,14 @@ static crypto_error_t verify_labeled(const char *label,
 }
 
 /* Canonical bytes of the opening message covered by the SK-keyed MAC (SPEC §2.5):
- * ik_sig_pk | ik_dh_pk | ek_pk | pq_ct | used_opk(8) | pq(1). Both identities are
- * bound in so the MAC also pins who the handshake is between. */
-static size_t opening_mac_bytes(const pqxdh_initial_t *m, unsigned char *buf) {
+ * ik_sig_pk | ik_dh_pk | ek_pk | pq_ct | used_opk(8) | pq(1) | peer_ik_sig_pk |
+ * peer_ik_dh_pk, where peer is the responder. Both identities are bound in: the
+ * responder's keys are not on the wire, so each side supplies its own view, and an
+ * opening addressed to someone who re-signed the responder's prekeys fails here. */
+static size_t opening_mac_bytes(const pqxdh_initial_t *m,
+                                const unsigned char peer_ik_sig_pk[QSAFE_SIG_PUB_SIZE],
+                                const unsigned char peer_ik_dh_pk[X25519_KEY_SIZE],
+                                unsigned char *buf) {
     unsigned char *p = buf;
     memcpy(p, m->ik_sig_pk, QSAFE_SIG_PUB_SIZE); p += QSAFE_SIG_PUB_SIZE;
     memcpy(p, m->ik_dh_pk, X25519_KEY_SIZE);     p += X25519_KEY_SIZE;
@@ -65,9 +70,11 @@ static size_t opening_mac_bytes(const pqxdh_initial_t *m, unsigned char *buf) {
     uint64_t v = (uint64_t)m->opk_id;
     for (int i = 7; i >= 0; i--) *p++ = (unsigned char)(v >> (8 * i));
     *p++ = (unsigned char)(m->pq ? 1 : 0);       /* PQ-ratchet intent, MAC'd (no downgrade) */
+    memcpy(p, peer_ik_sig_pk, QSAFE_SIG_PUB_SIZE); p += QSAFE_SIG_PUB_SIZE;
+    memcpy(p, peer_ik_dh_pk, X25519_KEY_SIZE);     p += X25519_KEY_SIZE;
     return (size_t)(p - buf);
 }
-#define OPENING_MAC_LEN (QSAFE_SIG_PUB_SIZE + 2*X25519_KEY_SIZE + PQXDH_MLKEM_CT + 8 + 1)
+#define OPENING_MAC_LEN (2*QSAFE_SIG_PUB_SIZE + 3*X25519_KEY_SIZE + PQXDH_MLKEM_CT + 8 + 1)
 
 /* Derive the opening-MAC key from the session secret SK (domain-separated from
  * the ratchet's own use of SK by the LABEL_OMAC HKDF info). */
@@ -253,7 +260,7 @@ crypto_error_t pqxdh_initiator(const pqxdh_identity_t *self, const pqxdh_bundle_
     msg_out->pq = pq ? 1 : 0;
     {
         unsigned char macbuf[OPENING_MAC_LEN], mac_key[AES_KEY_SIZE];
-        size_t n = opening_mac_bytes(msg_out, macbuf);
+        size_t n = opening_mac_bytes(msg_out, peer->ik_sig_pk, peer->ik_dh_pk, macbuf);
         rc = derive_open_mac_key(sk, mac_key);
         if (rc == CRYPTO_SUCCESS)
             rc = crypto_hmac_sha256(mac_key, sizeof mac_key, macbuf, n, msg_out->mac);
@@ -316,7 +323,7 @@ crypto_error_t pqxdh_responder(const pqxdh_identity_t *self, const pqxdh_initial
      * without a transferable signature. */
     {
         unsigned char macbuf[OPENING_MAC_LEN], mac_key[AES_KEY_SIZE], want[32];
-        size_t n = opening_mac_bytes(msg, macbuf);
+        size_t n = opening_mac_bytes(msg, self->ik_sig_pk, self->ik_dh_pk, macbuf);
         rc = derive_open_mac_key(sk, mac_key);
         if (rc == CRYPTO_SUCCESS)
             rc = crypto_hmac_sha256(mac_key, sizeof mac_key, macbuf, n, want);

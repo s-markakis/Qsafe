@@ -1166,6 +1166,128 @@ case "$(uname -s)" in
     ;;
 esac
 
+# --- Test 25: 2026-12 security audit regressions ---
+echo ""
+echo "[test: security audit regressions]"
+AUD="$TMPDIR/audit"; mkdir -p "$AUD"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) AUD_WIN=1 ;; *) AUD_WIN=0 ;; esac
+
+# --signer to a pipe: nothing may reach the consumer until the signer is checked.
+echo "echo not-from-the-pinned-signer" > "$AUD/p.sh"
+"$BINARY" --force --key-file "$KEYFILE" --sign-with "$SIGKEY2" encrypt "$AUD/p.sh" "$AUD/p.q" >/dev/null 2>&1
+"$BINARY" --key-file "$KEYFILE" --signer "$SIGKEY.pub" decrypt "$AUD/p.q" - > "$AUD/p.out" 2>/dev/null
+[ $? -ne 0 ] && [ ! -s "$AUD/p.out" ] && pass "wrong signer releases nothing to a pipe" \
+    || fail "wrong signer releases nothing to a pipe"
+# Multi-frame, so buffering has to span frames; also the right-signer happy path.
+head -c 200000 /dev/urandom > "$AUD/big"
+"$BINARY" --force --key-file "$KEYFILE" --sign-with "$SIGKEY2" encrypt "$AUD/big" "$AUD/big.q" >/dev/null 2>&1
+"$BINARY" --key-file "$KEYFILE" --signer "$SIGKEY.pub" decrypt "$AUD/big.q" - > "$AUD/big.out" 2>/dev/null
+[ ! -s "$AUD/big.out" ] && pass "wrong signer releases no frame of a large file" \
+    || fail "wrong signer releases no frame of a large file"
+"$BINARY" --key-file "$KEYFILE" --signer "$SIGKEY2.pub" decrypt "$AUD/big.q" - > "$AUD/big.out" 2>/dev/null
+cmp -s "$AUD/big" "$AUD/big.out" && pass "right signer still streams the whole file to a pipe" \
+    || fail "right signer still streams the whole file to a pipe"
+if [ "$AUD_WIN" = 0 ]; then
+    # A pipe reached through a path is still a pipe.
+    "$BINARY" --force --key-file "$KEYFILE" --signer "$SIGKEY.pub" decrypt "$AUD/p.q" /dev/stdout 2>/dev/null | cat > "$AUD/dev.out"
+    [ ! -s "$AUD/dev.out" ] && pass "wrong signer releases nothing via /dev/stdout" \
+        || fail "wrong signer releases nothing via /dev/stdout"
+fi
+
+# join-key: a share declaring a different length must be rejected, not crash.
+{ head -c 26 "$TMPDIR/kshare.share1"; printf '\000\000\000\001'
+  head -c 62 "$TMPDIR/kshare.share1" | tail -c 32; head -c 16777216 /dev/zero; } > "$AUD/evil.share"
+( env QSAFE_PASSPHRASE=x "$BINARY" --force --key-file "$AUD/j.bin" \
+    join-key "$AUD/evil.share" "$TMPDIR/kshare.share2" ) >/dev/null 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && [ "$rc" -lt 128 ] && pass "mismatched share length is rejected cleanly" \
+    || fail "mismatched share length is rejected cleanly (rc=$rc)"
+
+# rekey: a failed write must leave the old key usable and report failure.
+"$BINARY" --force --scrypt-cost 14 --key-file "$AUD/rk" keygen >/dev/null 2>&1
+if [ "$AUD_WIN" = 0 ]; then
+    cp "$AUD/rk" "$AUD/rk.before"
+    # File-size limit with SIGXFSZ ignored: write() fails like a full disk.
+    printf 'newpass\nnewpass\n' | ( trap '' XFSZ; ulimit -f 1; \
+        exec "$BINARY" --scrypt-cost 14 --key-file "$AUD/rk" rekey --passphrase-file "$TMPDIR/oldpp.txt" ) >/dev/null 2>&1
+    [ $? -ne 0 ] && pass "rekey reports a failed write" || fail "rekey reports a failed write"
+    cmp -s "$AUD/rk" "$AUD/rk.before" && pass "failed rekey leaves the old key intact" \
+        || fail "failed rekey leaves the old key intact"
+    [ "$(ls "$AUD" | grep -c '^rk\.tmp')" = 0 ] && pass "failed rekey leaves no temp file" \
+        || fail "failed rekey leaves no temp file"
+    # A symlinked key file is updated through the link, not replaced by a file.
+    ln -s rk "$AUD/rk.link"
+    printf 'newpass\nnewpass\n' | "$BINARY" --scrypt-cost 14 --key-file "$AUD/rk.link" \
+        rekey --passphrase-file "$TMPDIR/oldpp.txt" >/dev/null 2>&1
+    [ -L "$AUD/rk.link" ] && ! cmp -s "$AUD/rk" "$AUD/rk.before" \
+        && pass "rekey follows a symlinked key file" || fail "rekey follows a symlinked key file"
+fi
+
+# --keyfile is a v2 factor: v1 and non-vault commands must refuse, not ignore it.
+head -c 32 /dev/urandom > "$AUD/kf"; echo data > "$AUD/d"
+"$BINARY" vault init "$AUD/v1" --size 40000 >/dev/null 2>&1
+check_fail "vault v1 write refuses --keyfile" "$BINARY" --scrypt-cost 14 --keyfile "$AUD/kf" \
+    vault write "$AUD/v1" --offset 0 --capacity 64 "$AUD/d"
+check_fail "vault v1 read refuses --keyfile" "$BINARY" --scrypt-cost 14 --keyfile "$AUD/kf" \
+    vault read "$AUD/v1" --offset 0 --capacity 64 "$AUD/d.out"
+check_fail "vault init refuses --keyfile" "$BINARY" --keyfile "$AUD/kf" vault init "$AUD/v1b" --size 40000
+check_fail "encrypt refuses --keyfile (vs --key-file)" "$BINARY" --force --key-file "$KEYFILE" \
+    --keyfile "$AUD/kf" encrypt "$AUD/d" "$AUD/d.q"
+
+# -r NAME: a planted file in the cwd must not shadow the keyring.
+"$BINARY" --force --scrypt-cost 14 --key-file "$AUD/evil" keygen >/dev/null 2>&1
+mkdir -p "$AUD/cwd/kr"
+( cd "$AUD/cwd" && export QSAFE_HOME=kr && "$BINARY" keys import bob "$KEYFILE.pub" && cp "$AUD/evil.pub" bob \
+    && "$BINARY" --force -r bob encrypt ../d ../bob.q && "$BINARY" --force -r ./bob encrypt ../d ../file.q ) >/dev/null 2>&1
+check_ok "-r NAME prefers the keyring over a file in the cwd" \
+    "$BINARY" --key-file "$KEYFILE" verify "$AUD/bob.q"
+check_ok "-r ./NAME still selects the file" \
+    "$BINARY" --key-file "$AUD/evil" verify "$AUD/file.q"
+
+# age-encrypt must not destroy or silently drop its input.
+"$BINARY" age-keygen "$AUD/ak" >/dev/null 2>&1
+AUDPUB=$(sed -n 's/# public key: //p' "$AUD/ak" | tr -d '\r')
+echo precious > "$AUD/f"
+check_fail "age-encrypt refuses input == output" "$BINARY" age-encrypt -r "$AUDPUB" "$AUD/f" "$AUD/f"
+[ "$(cat "$AUD/f" 2>/dev/null)" = precious ] && pass "age-encrypt input survives" || fail "age-encrypt input survives"
+check_fail "age-encrypt refuses a directory" "$BINARY" age-encrypt -r "$AUDPUB" "$AUD/cwd" "$AUD/dir.age"
+echo keep > "$AUD/keep"
+"$BINARY" age-encrypt -r "$AUDPUB" "$AUD/missing" "$AUD/keep" >/dev/null 2>&1
+[ "$(cat "$AUD/keep")" = keep ] && pass "age-encrypt with no input leaves the output alone" \
+    || fail "age-encrypt with no input leaves the output alone"
+
+# An empty passphrase must not protect a new key.
+check_fail "keygen refuses an empty --passphrase" \
+    "$BINARY" --force --scrypt-cost 14 --passphrase "" --key-file "$AUD/ek" keygen
+
+if [ "$AUD_WIN" = 0 ]; then
+    amode() { stat -c "%a" "$1" 2>/dev/null || stat -f "%Lp" "$1" 2>/dev/null; }
+    umask 022
+    # Plaintext is private while being written: stall the ciphertext mid-stream.
+    head -c 3000000 /dev/zero > "$AUD/sec"; chmod 600 "$AUD/sec"
+    "$BINARY" --force --key-file "$KEYFILE" encrypt "$AUD/sec" "$AUD/sec.q" >/dev/null 2>&1
+    mkfifo "$AUD/fifo"
+    "$BINARY" --force --key-file "$KEYFILE" decrypt - "$AUD/sec.out" < "$AUD/fifo" >/dev/null 2>&1 &
+    dpid=$!
+    exec 9> "$AUD/fifo"
+    head -c 1000000 "$AUD/sec.q" >&9
+    for _ in $(seq 1 100); do [ -s "$AUD/sec.out" ] && break; sleep 0.1; done
+    [ "$(amode "$AUD/sec.out")" = 600 ] && pass "plaintext is 0600 while being written" \
+        || fail "plaintext is 0600 while being written (got $(amode "$AUD/sec.out"))"
+    tail -c +1000001 "$AUD/sec.q" >&9; exec 9>&-; wait "$dpid"
+    cmp -s "$AUD/sec" "$AUD/sec.out" && pass "stalled decrypt completes" || fail "stalled decrypt completes"
+    # Files with no stored mode (stdin input) keep the umask default at the end.
+    "$BINARY" --key-file "$KEYFILE" encrypt - - < "$AUD/d" 2>/dev/null > "$AUD/nometa.q"
+    "$BINARY" --force --key-file "$KEYFILE" decrypt "$AUD/nometa.q" "$AUD/nometa.out" >/dev/null 2>&1
+    [ "$(amode "$AUD/nometa.out")" = 644 ] && pass "output without stored mode ends at the umask default" \
+        || fail "output without stored mode ends at the umask default (got $(amode "$AUD/nometa.out"))"
+    "$BINARY" --scrypt-cost 14 vault create "$AUD/v2" --size 100000 >/dev/null 2>&1
+    "$BINARY" --scrypt-cost 14 vault add "$AUD/v2" "$AUD/d" --name n >/dev/null 2>&1
+    "$BINARY" --scrypt-cost 14 vault extract "$AUD/v2" --name n "$AUD/x.out" >/dev/null 2>&1
+    [ "$(amode "$AUD/x.out")" = 600 ] && pass "vault extract output is 0600" \
+        || fail "vault extract output is 0600 (got $(amode "$AUD/x.out"))"
+fi
+
 # --- Results ---
 echo ""
 echo "=== Results: $TESTS_PASSED/$TESTS_RUN passed ==="

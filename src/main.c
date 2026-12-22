@@ -250,6 +250,11 @@ static crypto_error_t resolve_passphrase(crypto_config_t *config, const char *cl
     }
 
     if (cli) {
+        /* Only when creating: a key already wrapped under "" must stay openable. */
+        if (confirm && cli[0] == '\0') {
+            fprintf(stderr, "Error: passphrase must not be empty\n");
+            return CRYPTO_ERR_INVALID_INPUT;
+        }
         config->passphrase = cli;
         return CRYPTO_SUCCESS;
     }
@@ -375,7 +380,8 @@ static int make_temp_path(char *buf, size_t n) {
  *   identities/<name>/{secret_key.bin,public_key.bin}   your hybrid keypairs
  *   recipients/<name>.pub                               known recipient keys
  * Names may not contain path separators. `-r <name>` and `--identity <name>`
- * resolve through here; a real file path always wins. */
+ * resolve through here; a keyring name wins over a file in the current
+ * directory (which someone else may have planted) — write ./name for the file. */
 
 static int valid_keyname(const char *name) {
     if (!name || !*name) return 0;
@@ -406,16 +412,20 @@ static int keyring_identity_path(const char *name, const char *leaf, char *buf, 
                             (leaf && *leaf) ? "/" : "", leaf ? leaf : "") < n;
 }
 
-/* Resolves a recipient argument to a public-key path in buf: a real file wins,
- * else recipients/<name>.pub, else identities/<name>/public_key.bin. Returns 1. */
+/* Resolves a recipient argument to a public-key path in buf: for a bare name,
+ * recipients/<name>.pub, else identities/<name>/public_key.bin; otherwise (or if
+ * the keyring has no such name) a file path. Returns 1. */
 static int resolve_recipient_path(const char *arg, char *buf, size_t n) {
-    if (file_exists(arg)) return (size_t)snprintf(buf, n, "%s", arg) < n;
-    if (!valid_keyname(arg)) return 0;
     char base[MAX_PATH_LENGTH];
-    if (!keyring_base(base, sizeof(base))) return 0;
-    if ((size_t)snprintf(buf, n, "%s/recipients/%s.pub", base, arg) < n && file_exists(buf)) return 1;
-    if ((size_t)snprintf(buf, n, "%s/identities/%s/public_key.bin", base, arg) < n && file_exists(buf)) return 1;
-    return 0;
+    if (valid_keyname(arg) && keyring_base(base, sizeof(base)) &&
+        (((size_t)snprintf(buf, n, "%s/recipients/%s.pub", base, arg) < n && file_exists(buf)) ||
+         ((size_t)snprintf(buf, n, "%s/identities/%s/public_key.bin", base, arg) < n && file_exists(buf)))) {
+        if (file_exists(arg)) {
+            fprintf(stderr, "Note: using keyring entry '%s', not the file of that name (write ./%s for the file)\n", arg, arg);
+        }
+        return 1;
+    }
+    return file_exists(arg) && (size_t)snprintf(buf, n, "%s", arg) < n;
 }
 
 /* ------------------------------- age interop -----------------------------
@@ -510,6 +520,14 @@ static int run_vault_command(const char *const *positionals, int npos,
     const char *sub = positionals[0];
     if (!sub) {
         fprintf(stderr, "Error: vault <init|create|add|ls|extract|rm|passwd|write|read|footprint> ...\n");
+        return 1;
+    }
+
+    /* v1 slots have no keyfile factor. Ignoring the flag would leave the user
+     * believing in a second factor that is not there. */
+    if (config->vault_keyfile_key &&
+        (strcmp(sub, "init") == 0 || strcmp(sub, "write") == 0 || strcmp(sub, "read") == 0)) {
+        fprintf(stderr, "Error: --keyfile is not supported by vault %s (v1 slots); use the v2 commands (vault create/add/extract)\n", sub);
         return 1;
     }
 
@@ -902,6 +920,11 @@ int main(int argc, char *argv[]) {
         !is_age_keygen && !is_age_encrypt && !is_age_decrypt && !is_vault && !is_secrets) {
         fprintf(stderr, "Error: unknown command '%s'\n\n", command);
         print_usage();
+        return 1;
+    }
+
+    if (vault_keyfile_path && !is_vault && !is_secrets) {
+        fprintf(stderr, "Error: --keyfile applies to vault and secrets only (did you mean --key-file?)\n");
         return 1;
     }
 

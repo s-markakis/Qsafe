@@ -97,6 +97,14 @@ int main(void) {
     CHECK(translog_gossip_check(pk, &sth, badsig, siglen, &sth2, sig2, sig2len, cproof, clen) == TRANSLOG_BADSIG,
           "gossip: bad STH signature reported as BADSIG");
 
+    /* A hostile log can sign any size; verification must still terminate. */
+    translog_sth_t huge = sth; huge.size = UINT64_MAX;
+    CHECK(!translog_verify_inclusion(&huge, 0, (const unsigned char *)"x", 1, cproof, 1),
+          "inclusion against an absurd tree size terminates and fails");
+    huge.size = (1ULL << 63) + 1;
+    CHECK(!translog_verify_inclusion(&huge, 1ULL << 63, (const unsigned char *)"x", 1, cproof, 1),
+          "inclusion just past 2^63 leaves terminates and fails");
+
     translog_free(log); translog_free(forkA); translog_free(forkB);
     printf("\n%s\n", fails ? "SOME TESTS FAILED" : "ALL TESTS PASSED");
     return fails ? 1 : 0;

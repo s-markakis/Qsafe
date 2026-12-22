@@ -168,12 +168,66 @@ static void run_serial(void) {
     free(pubs); free(privs); free(c); free(c2); free(pt); free(pt2);
 }
 
+/* An active attacker's commit: off-path nodes, a lying public key, or garbage. */
+static void run_hostile(void) {
+    enum { N = 4 };
+    printf("hostile commits:\n");
+    unsigned char (*pubs)[TREEKEM_MLKEM_PK] = malloc(N * TREEKEM_MLKEM_PK);
+    unsigned char (*privs)[TREEKEM_MLKEM_SK] = malloc(N * TREEKEM_MLKEM_SK);
+    unsigned char ep[TREEKEM_MLKEM_PK], es[TREEKEM_MLKEM_SK];
+    treekem_t *t[N], *ev = NULL;
+    treekem_commit_t *c = malloc(sizeof *c), *bad = malloc(sizeof *bad);
+    treekem_public_t *before = malloc(sizeof *before), *after = malloc(sizeof *after);
+    for (int m = 0; m < N; m++) treekem_keygen(pubs[m], privs[m]);
+    for (int m = 0; m < N; m++) treekem_init(&t[m], N, (uint32_t)m, pubs, privs[m]);
+    treekem_keygen(ep, es);
+    treekem_export(t[0], before);
+
+    /* Member 3 smuggles an extra step that plants its own key on member 1's leaf. */
+    treekem_commit(t[3], c);
+    *bad = *c;
+    treekem_step_t *s = &bad->step[bad->n_steps++];
+    memset(s, 0, sizeof *s); s->node = N + 1; memcpy(s->pub, ep, sizeof ep);
+    CHECK(treekem_process(t[0], bad) != CRYPTO_SUCCESS, "off-path step rejected");
+    *bad = *c; bad->step[0].node = N + 1; memcpy(bad->step[0].pub, ep, sizeof ep);
+    CHECK(treekem_process(t[0], bad) != CRYPTO_SUCCESS, "wrong node in place of a path step rejected");
+    *bad = *c; bad->n_steps--;
+    CHECK(treekem_process(t[2], bad) != CRYPTO_SUCCESS, "path that stops short of the root rejected");
+    *bad = *c; memcpy(bad->step[1].pub, ep, sizeof ep);
+    CHECK(treekem_process(t[0], bad) != CRYPTO_SUCCESS, "public key not matching its path secret rejected");
+    *bad = *c; bad->step[1].enc[0].sealed[0] ^= 1; bad->step[1].enc[1].sealed[0] ^= 1;
+    CHECK(treekem_process(t[0], bad) != CRYPTO_SUCCESS, "unopenable commit rejected");
+
+    /* Every rejection above must have left member 0 untouched. */
+    treekem_export(t[0], after);
+    CHECK(memcmp(before, after, sizeof *before) == 0 && treekem_root_secret(t[0]) == NULL,
+          "rejected commits leave no trace in the tree");
+    CHECK(treekem_process(t[0], c) == CRYPTO_SUCCESS && treekem_process(t[1], c) == CRYPTO_SUCCESS &&
+          memcmp(treekem_root_secret(t[0]), treekem_root_secret(t[3]), TREEKEM_SECRET) == 0,
+          "the genuine commit still applies after rejections");
+
+    /* Evict member 3: neither its old key nor the smuggled one opens the next epoch,
+     * and it cannot commit from its blanked leaf. */
+    treekem_blank_leaf(t[0], N + 3); treekem_blank_leaf(t[1], N + 3);
+    treekem_commit(t[0], c);
+    treekem_export(t[0], after);
+    treekem_import(&ev, after, N + 1, es);
+    CHECK(treekem_process(ev, c) != CRYPTO_SUCCESS, "evicted member's smuggled key opens nothing");
+    treekem_commit(t[3], c);
+    CHECK(treekem_process(t[1], c) != CRYPTO_SUCCESS, "commit from a removed leaf rejected");
+
+    for (int m = 0; m < N; m++) treekem_free(t[m]);
+    treekem_free(ev);
+    free(pubs); free(privs); free(c); free(bad); free(before); free(after);
+}
+
 int main(void) {
     run(2, "N=2");
     run(4, "N=4");
     run(8, "N=8");
     run_dynamic();
     run_serial();
+    run_hostile();
 
     /* A commit cannot be processed by its own author, and a random member's root is
      * unset before any commit. */
