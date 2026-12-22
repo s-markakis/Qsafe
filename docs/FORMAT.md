@@ -290,7 +290,9 @@ surface the signer (e.g. its SHA-256 fingerprint) and MAY additionally require
 `signer_pub` to equal a caller-pinned key (`--signer`). When a signer is pinned,
 the reader MUST also reject files whose flag bit 1 is clear (and QSAFE006/005
 files, which cannot carry a signature): an unsigned file can be produced by
-anyone holding the recipient's public key.
+anyone holding the recipient's public key. Because the signature follows the
+contents, a reader with a pinned signer MUST NOT release any contents to a pipe
+until the signature and signer have been checked.
 
 Note the trailer is itself covered by the payload AEAD, so an attacker without
 a recipient key can neither strip nor substitute it. A *recipient* can re-encrypt

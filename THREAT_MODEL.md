@@ -130,6 +130,11 @@ Qsafe is the wrong tool.
      all-or-nothing; a large file is prefix-or-error. This is the standard,
      unavoidable semantics of streaming AEAD. **Check the exit code** before
      treating output as complete.
+   - **`--signer` to a pipe is all-or-nothing.** The signature follows the
+     contents, so with a pinned signer the payload is buffered in memory and
+     nothing is released until the signature and signer check out. *Without*
+     `--signer`, a signed file still streams, and a bad signature is only
+     reported at the end.
    - **file output** is additionally `remove()`d on failure, so no partial
      plaintext file persists after Qsafe exits (a concurrent reader could still
      observe it during the run).

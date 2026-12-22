@@ -138,8 +138,10 @@ Secret key file (default: secret_key.bin; sign_key.bin for signing commands).
 .BI \-\-pub\-file " path"
 Public key file (default: <key\-file>.pub).
 .TP
-.BR \-r ", " \-\-recipient " " \fIpath\fR
-Add a recipient public key when encrypting. May be given multiple times.
+.BR \-r ", " \-\-recipient " " \fIname\fR|\fIpath\fR
+Add a recipient public key when encrypting. May be given multiple times. A bare
+name found in the keyring wins over a file of that name in the current
+directory; write \fI./name\fR to select the file.
 .TP
 .BI \-\-passphrase " str"
 Passphrase on the command line (discouraged; visible to other users).
@@ -208,7 +210,8 @@ is destroyed by the rewrite.
 .BI \-\-keyfile " path"
 For vault v2: require this file as a second factor. Its hash is mixed into both
 the anchor location and the slot keys, so the passphrase alone can neither find
-nor open a volume.
+nor open a volume. Refused by the v1 commands (init, write, read) and by
+commands outside vault and secrets, which have no such factor.
 .TP
 .B \-\-argon2
 For vault v2: derive passphrase keys with Argon2id (RFC 9106) instead of scrypt.

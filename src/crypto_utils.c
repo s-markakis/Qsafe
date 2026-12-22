@@ -298,6 +298,7 @@ crypto_error_t crypto_save_secret_key(const char *filename, const unsigned char 
     unsigned char tag[AES_GCM_TAG_SIZE];
     unsigned char key[AES_KEY_SIZE];
     unsigned char header[KEYFILE_MAGIC_SIZE + 8 + 4 + 4]; /* magic | N | r | p */
+    char tmp[PATH_MAX] = "";                              /* staged file to remove on failure */
     unsigned char *ciphertext = NULL;
     EVP_CIPHER_CTX *ctx = NULL;
     FILE *file = NULL;
@@ -351,10 +352,37 @@ crypto_error_t crypto_save_secret_key(const char *filename, const unsigned char 
         goto cleanup;
     }
 
-    /* Secret key material: owner-only from creation, not chmod'ed afterwards. */
-    file = qsafe_fopen_private(filename, "wb");
+    /* Stage the new key beside the old one and rename it into place, so a failed
+     * write (disk full, crash) can never destroy the only copy of a key. Write
+     * through a symlink rather than replacing it. */
+    char target[PATH_MAX];
+    struct stat st;
+    if (stat(filename, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            fprintf(stderr, "Error: key file '%s' is not a regular file\n", filename);
+            ret = CRYPTO_ERR_FILE_IO;
+            goto cleanup;
+        }
+        if (!qsafe_realpath(filename, target)) {
+            perror("Error resolving key file");
+            ret = CRYPTO_ERR_FILE_IO;
+            goto cleanup;
+        }
+    } else if ((size_t)snprintf(target, sizeof(target), "%s", filename) >= sizeof(target)) {
+        fprintf(stderr, "Error: key file path too long\n");
+        ret = CRYPTO_ERR_INVALID_INPUT;
+        goto cleanup;
+    }
+    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.tmpXXXXXX", target) >= sizeof(tmp)) {
+        tmp[0] = '\0';
+        fprintf(stderr, "Error: key file path too long\n");
+        ret = CRYPTO_ERR_INVALID_INPUT;
+        goto cleanup;
+    }
+    file = qsafe_fopen_temp(tmp);
     if (!file) {
-        perror("Error opening key file");
+        tmp[0] = '\0';
+        perror("Error creating key file");
         ret = CRYPTO_ERR_FILE_IO;
         goto cleanup;
     }
@@ -369,16 +397,21 @@ crypto_error_t crypto_save_secret_key(const char *filename, const unsigned char 
         goto cleanup;
     }
 
-    if (fflush(file) != 0) {
+    int synced = qsafe_sync_stream(file) == 0;
+    int closed = fclose(file) == 0;
+    file = NULL;
+    if (!synced || !closed || qsafe_replace_file(tmp, target) != 0) {
         perror("Error writing key file");
         ret = CRYPTO_ERR_FILE_IO;
         goto cleanup;
     }
+    tmp[0] = '\0';
 
     ret = CRYPTO_SUCCESS;
 
 cleanup:
     if (file) fclose(file);
+    if (tmp[0]) remove(tmp);
     if (ctx) EVP_CIPHER_CTX_free(ctx);
     if (ciphertext) {
         OPENSSL_cleanse(ciphertext, length);
@@ -1405,6 +1438,7 @@ typedef struct {
 
     FILE *out;
     int out_created;
+    int out_is_new;           /* the output did not exist before this run */
     int to_stdout;
     int skipped;
     int verify_only;          /* authenticate without writing any plaintext */
@@ -1438,8 +1472,10 @@ static crypto_error_t dec_sink_open(dec_sink_t *s) {
         s->to_stdout = 1;
         s->out = stdout;
         /* v5 buffers stdout until the single tag verifies; v6 verifies each
-         * frame before release, so it can stream straight through. */
-        s->defer = s->frame_verified ? 0 : 1;
+         * frame before release, so it can stream straight through — unless the
+         * caller pinned a signer: the signature sits at the end, and a consumer
+         * must not act on content from the wrong one. */
+        s->defer = (s->frame_verified && !s->config->signer_pk_file) ? 0 : 1;
         return CRYPTO_SUCCESS;
     }
 
@@ -1474,10 +1510,17 @@ static crypto_error_t dec_sink_open(dec_sink_t *s) {
         return CRYPTO_SUCCESS;
     }
 
-    s->out = fopen(s->out_path, "wb");
+    s->out_is_new = stat(s->out_path, &st) != 0;
+    s->out = qsafe_fopen_output(s->out_path);
     if (!s->out) {
         perror("Error opening output file");
         return CRYPTO_ERR_FILE_IO;
+    }
+    /* /dev/stdout, a FIFO or >(cmd) is a pipe by another name: what is written
+     * cannot be taken back, so the same signer rule applies. */
+    if (s->config->signer_pk_file &&
+        (qsafe_fstat_stream(s->out, &st) != 0 || !S_ISREG(st.st_mode))) {
+        s->defer = 1;
     }
     s->out_created = 1;
     return CRYPTO_SUCCESS;
@@ -1989,7 +2032,7 @@ crypto_error_t crypto_decrypt_file(const char *input_filename, const char *outpu
     ret = dec_sink_finish(&sink, config);
     if (ret != CRYPTO_SUCCESS) goto cleanup;
 
-    /* Release any deferred (v5 pipe) output now that authentication passed. */
+    /* Release any deferred (v5 or --signer pipe) output now that authentication passed. */
     ret = dec_sink_commit(&sink);
     if (ret != CRYPTO_SUCCESS) goto cleanup;
 
@@ -2017,6 +2060,8 @@ cleanup:
         /* Restore stored permissions and modification time on success. */
         if (sink.out_created && sink.has_meta && !sink.skipped) {
             qsafe_restore_meta(sink.out_path, sink.mode, sink.mtime);
+        } else if (sink.out_created && sink.out_is_new) {
+            qsafe_chmod_default(sink.out_path);
         }
     } else if (sink.out_created) {
         remove(sink.out_path); /* never leave behind unauthenticated plaintext */

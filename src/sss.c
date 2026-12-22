@@ -207,6 +207,7 @@ sss_status sss_join_files(const char *const *paths, size_t n_paths,
     unsigned char idx[SSS_MAX_THRESHOLD];
     unsigned char t = 0;
     uint32_t dlen = 0;
+    uint32_t lens[SSS_MAX_THRESHOLD] = { 0 };   /* each share's own allocation size */
     unsigned char *data[SSS_MAX_THRESHOLD] = { 0 };
     unsigned char *secret = NULL;
     *out = NULL;
@@ -217,6 +218,7 @@ sss_status sss_join_files(const char *const *paths, size_t n_paths,
         uint32_t dl;
         ret = read_share(paths[i], set_id, &idx[i], &ti, &dl, digest, &data[i]);
         if (ret != SSS_OK) goto done;
+        lens[i] = dl;
         if (i == 0) {
             memcpy(set_id0, set_id, sizeof(set_id0));
             memcpy(digest0, digest, sizeof(digest0));
@@ -283,7 +285,7 @@ sss_status sss_join_files(const char *const *paths, size_t n_paths,
 
 done:
     for (size_t i = 0; i < n_paths; i++) {
-        if (data[i]) { OPENSSL_cleanse(data[i], dlen ? dlen : 1); free(data[i]); }
+        if (data[i]) { OPENSSL_cleanse(data[i], lens[i]); free(data[i]); }
     }
     if (secret) { OPENSSL_cleanse(secret, dlen); free(secret); }
     return ret;

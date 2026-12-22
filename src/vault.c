@@ -357,7 +357,7 @@ int vault_dir_remove(vault_dir_t *dir, const char *name) {
 
 static FILE *vault_open_output(const char *path) {
     if (strcmp(path, "-") == 0) return stdout;
-    return fopen(path, "wb");
+    return qsafe_fopen_output(path);
 }
 
 static void vault_close_stream(FILE *f) {
@@ -1192,7 +1192,7 @@ crypto_error_t vault_volume_extract(const char *container, const char *name,
         if (vault_v2_open(slot, e->offset, e->capacity, &scfg, blob)) {
             uint64_t content_len = load_u64le(blob);
             if (content_len <= e->capacity - 8) {
-                FILE *out = (strcmp(outfile, "-") == 0) ? stdout : fopen(outfile, "wb");
+                FILE *out = (strcmp(outfile, "-") == 0) ? stdout : qsafe_fopen_output(outfile);
                 if (out) {
                     if (content_len == 0 || fwrite(blob + 8, 1, content_len, out) == content_len) ret = CRYPTO_SUCCESS;
                     if (out != stdout) fclose(out);
