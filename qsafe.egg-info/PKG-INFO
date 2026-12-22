@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: qsafe
-Version: 8.0.0
+Version: 8.0.1
 Summary: Hybrid post-quantum file encryption (X25519 + ML-KEM-1024 + AES-256-GCM) — Python bindings for libqsafe
 Author-email: SP1R4 <sp1r4.work@gmail.com>
 License: MIT

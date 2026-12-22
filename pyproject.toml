@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qsafe"
-version = "8.0.0"
+version = "8.0.1"
 description = "Hybrid post-quantum file encryption (X25519 + ML-KEM-1024 + AES-256-GCM) — Python bindings for libqsafe"
 readme = "README.md"
 requires-python = ">=3.8"
