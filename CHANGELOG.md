@@ -6,7 +6,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Security-review fixes. No on-disk format changes. **The PQXDH opening message is
+## [8.0.1] - 2026-12-22
+
+Security release: upgrade from 8.0.0 and earlier. No on-disk format changes. **The PQXDH opening message is
 not compatible with 8.0.0**: both peers must upgrade together (see below).
 
 ### Security

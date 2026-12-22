@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-8.0.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-8.0.1-blue" alt="Version">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/NIST-FIPS%20203-orange" alt="NIST FIPS 203">
   <img src="https://img.shields.io/badge/language-C-lightgrey" alt="C">
@@ -261,13 +261,13 @@ shasum -a 256 -c qsafe-v7.0.0-Linux-x86_64.tar.gz.sha256
 
 # Signature
 cosign verify-blob \
-  --bundle qsafe-v8.0.0-Linux-x86_64.tar.gz.cosign.bundle \
+  --bundle qsafe-v8.0.1-Linux-x86_64.tar.gz.cosign.bundle \
   --certificate-identity-regexp "https://github.com/SP1R4/Qsafe/.github/workflows/release.yml@.*" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  qsafe-v8.0.0-Linux-x86_64.tar.gz
+  qsafe-v8.0.1-Linux-x86_64.tar.gz
 
 # SLSA build provenance (which workflow, commit, and builder produced it)
-gh attestation verify qsafe-v8.0.0-Linux-x86_64.tar.gz --repo SP1R4/Qsafe
+gh attestation verify qsafe-v8.0.1-Linux-x86_64.tar.gz --repo SP1R4/Qsafe
 ```
 
 Releases are also checked by a reproducible-build CI gate: building the same

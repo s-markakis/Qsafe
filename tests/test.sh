@@ -905,13 +905,7 @@ cp "$V2C" "$TMPDIR/v2_before.bin"
 echo "a second payload" > "$TMPDIR/v2_second.txt"
 "$BINARY" vault add "$V2C" "$TMPDIR/v2_second.txt" --name second --offset 900000 --capacity 40000 \
     --scrypt-cost 14 --passphrase-file "$TMPDIR/v2a.pass" >/dev/null 2>&1
-DIFFPCT=$(python3 - "$TMPDIR/v2_before.bin" "$V2C" << 'PYEOF'
-import sys
-a=open(sys.argv[1],'rb').read(); b=open(sys.argv[2],'rb').read()
-same=sum(1 for x,y in zip(a,b) if x==y)
-print(int(100*(len(a)-same)/len(a)))
-PYEOF
-)
+DIFFPCT=$(( 100 * $(cmp -l "$TMPDIR/v2_before.bin" "$V2C" | wc -l) / $(wc -c < "$V2C") ))
 [ "${DIFFPCT:-0}" -ge 99 ] \
     && pass "a mutating write re-randomizes the whole container (${DIFFPCT}% of bytes differ)" \
     || fail "a mutating write re-randomizes the whole container (only ${DIFFPCT}% differ)"

@@ -12,7 +12,7 @@
 #include "libqsafe.h"
 #include "vault.h"
 
-#define QSAFE_LIB_VERSION "8.0.0"
+#define QSAFE_LIB_VERSION "8.0.1"
 
 const char *qsafe_version(void) { return QSAFE_LIB_VERSION; }
 
