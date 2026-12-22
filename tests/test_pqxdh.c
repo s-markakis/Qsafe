@@ -31,6 +31,14 @@ static int establish(pqxdh_identity_t *A, pqxdh_identity_t *B,
     return 0;
 }
 
+/* Sign label||m under id's signing key, as a malicious peer would. */
+static size_t sign_as(const pqxdh_identity_t *id, const char *label,
+                      const unsigned char *m, size_t n, unsigned char *sig) {
+    unsigned char buf[64 + PQXDH_MLKEM_PUB]; size_t l = strlen(label), sl = 0;
+    memcpy(buf, label, l); memcpy(buf + l, m, n);
+    return crypto_sig_sign_buf(buf, l + n, id->ik_sig_sk, sig, &sl) == CRYPTO_SUCCESS ? sl : 0;
+}
+
 int main(void) {
     pqxdh_identity_t A, B;
     CHECK(pqxdh_identity_generate(&A) == CRYPTO_SUCCESS, "generate identity A");
@@ -178,6 +186,23 @@ int main(void) {
         ratchet_session_t *s2 = NULL;
         CHECK(pqxdh_initiator(&A, &b2, 0, &msg, &s2) == CRYPTO_ERR_INTEGRITY, "substituted ik_dh in bundle rejected");
         ratchet_session_free(s2);
+    }
+
+    /* 8. Identity misbinding: M re-signs B's public prekeys as its own. A believes it
+     * is opening to M, so B must not accept that opening as addressed to B. */
+    {
+        pqxdh_identity_t M; pqxdh_identity_generate(&M);
+        pqxdh_bundle_t b; pqxdh_publish_bundle(&B, &b);
+        memcpy(b.ik_sig_pk, M.ik_sig_pk, QSAFE_SIG_PUB_SIZE);
+        b.ik_dh_cert_len = sign_as(&M, PQXDH_LABEL_IDDH, b.ik_dh_pk, X25519_KEY_SIZE, b.ik_dh_cert);
+        b.spk_sig_len = sign_as(&M, PQXDH_LABEL_SPK, b.spk_pk, X25519_KEY_SIZE, b.spk_sig);
+        b.pqk_sig_len = sign_as(&M, PQXDH_LABEL_PQK, b.pqk_pk, PQXDH_MLKEM_PUB, b.pqk_sig);
+        pqxdh_initial_t msg; ratchet_session_t *s = NULL, *r = NULL;
+        CHECK(pqxdh_initiator(&A, &b, 0, &msg, &s) == CRYPTO_SUCCESS, "A opens to M's re-signed bundle");
+        CHECK(pqxdh_responder(&B, &msg, &r) == CRYPTO_ERR_INTEGRITY && r == NULL,
+              "opening meant for M rejected by B (responder identity bound)");
+        ratchet_session_free(s); ratchet_session_free(r);
+        pqxdh_identity_free(&M);
     }
 
     pqxdh_identity_free(&A);

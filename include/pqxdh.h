@@ -29,7 +29,7 @@
 #define PQXDH_LABEL_PQK  "Veil-PQK-v1"      /* KEM-prekey signature context */
 #define PQXDH_LABEL_OPK  "Veil-OPK-v1"      /* one-time-prekey signature context */
 #define PQXDH_LABEL_IDDH "Veil-IDDH-v1"     /* identity DH self-cert context */
-#define PQXDH_LABEL_OMAC "Veil-OpenMAC-v1"  /* opening-message MAC key (from SK) */
+#define PQXDH_LABEL_OMAC "Veil-OpenMAC-v2"  /* opening-message MAC key (from SK); v2 binds the responder */
 
 /* One-time prekeys generated per identity. Each is used at most once (the relay
  * hands out a distinct one per fetch; the receiver tracks consumption), which is
@@ -82,7 +82,7 @@ typedef struct {
  *   - ik_dh_cert is the initiator's *static* self-cert (Sign_ik_sig(ik_dh_pk));
  *     conversation-independent, so it proves key ownership without proving contact.
  *   - mac = HMAC(SK-derived key, opening bytes) authenticates ek_pk / pq_ct /
- *     opk_id / pq under the shared secret. The responder — who also derives SK —
+ *     opk_id / pq and both parties' identity keys under the shared secret. The responder — who also derives SK —
  *     can verify it but could equally have forged it, so it is non-transferable.
  *     Covering `pq` this way still prevents a relay from downgrading the ratchet. */
 typedef struct {
