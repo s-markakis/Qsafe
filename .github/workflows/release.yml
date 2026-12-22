@@ -163,6 +163,7 @@ jobs:
         uses: sigstore/cosign-installer@v3
 
       - name: Sign artifact (keyless)
+        shell: bash   # cosign-installer's PATH entry is not visible inside msys2
         run: |
           for f in *.tar.gz; do
             cosign sign-blob --yes --bundle "$f.cosign.bundle" "$f"
