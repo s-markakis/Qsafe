@@ -35,7 +35,7 @@ void merkle_hash_leaf(const unsigned char *data, size_t len, unsigned char out[H
 /* Largest power of two strictly less than n (n >= 2). */
 static size_t split(size_t n) {
     size_t k = 1;
-    while (k * 2 < n) k *= 2;
+    while (k < n - k) k *= 2;                        /* k*2 < n, without overflow */
     return k;
 }
 
