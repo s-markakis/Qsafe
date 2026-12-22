@@ -64,7 +64,13 @@ crypto_error_t treekem_init(treekem_t **out, uint32_t n_leaves, uint32_t me,
 crypto_error_t treekem_commit(treekem_t *t, treekem_commit_t *out);
 
 /* Process another member's commit: install the new keys, recover the path secret, and
- * derive the new root secret (which equals the committer's). */
+ * derive the new root secret (which equals the committer's). Fails closed and leaves
+ * `t` unchanged if the commit strays off the sender's direct path, comes from a blank
+ * (removed) leaf, or does not open.
+ *
+ * A commit is NOT authenticated here: tree public keys are enough to build one. The
+ * caller must verify that it was signed by the member at `sender_leaf`, and for the
+ * current epoch, before calling this. */
 crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c);
 
 /* Current 32-byte root (group) secret, or NULL if none has been established yet. */

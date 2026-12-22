@@ -185,19 +185,29 @@ out:
     return rc;
 }
 
-crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c) {
-    if (!t || !c || c->n_steps == 0 || c->n_steps > TREEKEM_MAX_PATH) return CRYPTO_ERR_INVALID_INPUT;
-    if (c->sender_leaf < t->n_leaves || c->sender_leaf >= 2 * t->n_leaves) return CRYPTO_ERR_INVALID_INPUT;
-    if (c->sender_leaf == t->my_leaf) return CRYPTO_ERR_INVALID_INPUT;   /* not our own commit */
+/* A commit may only touch its sender's direct path: exactly leaf's parent .. root,
+ * in order. Anything else would let a member plant a key on someone else's node and
+ * keep reading after being removed. */
+static int commit_is_well_formed(const treekem_t *t, const treekem_commit_t *c) {
+    if (c->sender_leaf < t->n_leaves || c->sender_leaf >= 2 * t->n_leaves) return 0;
+    if (c->sender_leaf == t->my_leaf) return 0;            /* not our own commit */
+    if (!t->node[c->sender_leaf].has_pub) return 0;        /* blank leaf: not a member */
+    uint32_t v = parent(c->sender_leaf);
+    for (uint32_t s = 0; s < c->n_steps; s++, v = parent(v))
+        if (v == 0 || c->step[s].node != v || c->step[s].n_enc > TREEKEM_MAX_RES) return 0;
+    return v == 0;                                         /* reached the root */
+}
 
+/* Apply a well-formed commit to t. On failure t is left half-updated: the caller
+ * works on a scratch copy. */
+static crypto_error_t apply_commit(treekem_t *t, const treekem_commit_t *c) {
     /* 1. Install the committer's new public keys (their private halves are stale to us). */
     memcpy(t->node[c->sender_leaf].pub, c->leaf_pub, PK);
-    t->node[c->sender_leaf].has_pub = 1; t->node[c->sender_leaf].has_priv = 0;
+    t->node[c->sender_leaf].has_priv = 0;
     for (uint32_t s = 0; s < c->n_steps; s++) {
-        uint32_t v = c->step[s].node;
-        if (v < 1 || v > 2 * t->n_leaves - 1) return CRYPTO_ERR_INVALID_INPUT;
-        memcpy(t->node[v].pub, c->step[s].pub, PK);
-        t->node[v].has_pub = 1; t->node[v].has_priv = 0;
+        node_t *nd = &t->node[c->step[s].node];
+        memcpy(nd->pub, c->step[s].pub, PK);
+        nd->has_pub = 1; nd->has_priv = 0;
     }
 
     /* 2. Find the step whose copath covers our leaf, and a sealed secret we can open. */
@@ -205,8 +215,7 @@ crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c) {
     uint32_t child = c->sender_leaf, isv = 0;
     for (uint32_t s = 0; s < c->n_steps && !got; s++) {
         uint32_t v = c->step[s].node;
-        uint32_t cop = sibling(child);
-        if (is_ancestor(cop, t->my_leaf)) {
+        if (is_ancestor(sibling(child), t->my_leaf)) {
             for (uint32_t i = 0; i < c->step[s].n_enc; i++) {
                 uint32_t r = c->step[s].enc[i].recipient;
                 if (is_ancestor(r, t->my_leaf) && t->node[r].has_priv &&
@@ -220,11 +229,15 @@ crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c) {
     if (!got) return CRYPTO_ERR_INTEGRITY;
 
     /* 3. From the intersection node up to the root, re-derive our node secrets and the
-     * group secret (the same path the committer walked). */
+     * group secret (the same path the committer walked). The derived public key must be
+     * the advertised one, or members would silently hold different trees. */
     uint32_t v = isv;
     crypto_error_t rc = CRYPTO_SUCCESS;
     for (;;) {
+        unsigned char claimed[PK];
+        memcpy(claimed, t->node[v].pub, PK);
         if (!node_from_ps(&t->node[v], ps, 1)) { rc = CRYPTO_ERR_CRYPTO; break; }
+        if (memcmp(claimed, t->node[v].pub, PK) != 0) { rc = CRYPTO_ERR_INTEGRITY; break; }
         if (v == 1) { rc = kdf(ps, SEC, "root", t->root_secret, SEC); if (rc == CRYPTO_SUCCESS) t->have_root = 1; break; }
         unsigned char nps[SEC];
         rc = kdf(ps, SEC, "path", nps, SEC);
@@ -233,6 +246,21 @@ crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c) {
         v = parent(v);
     }
     zero(ps, sizeof ps);
+    return rc;
+}
+
+crypto_error_t treekem_process(treekem_t *t, const treekem_commit_t *c) {
+    if (!t || !c || c->n_steps == 0 || c->n_steps > TREEKEM_MAX_PATH) return CRYPTO_ERR_INVALID_INPUT;
+    if (!commit_is_well_formed(t, c)) return CRYPTO_ERR_INVALID_INPUT;
+
+    /* All-or-nothing: a rejected commit must not cost us our current keys. */
+    treekem_t *next = malloc(sizeof *next);
+    if (!next) return CRYPTO_ERR_MEMORY;
+    *next = *t;
+    crypto_error_t rc = apply_commit(next, c);
+    if (rc == CRYPTO_SUCCESS) *t = *next;
+    zero(next, sizeof *next);
+    free(next);
     return rc;
 }
 
